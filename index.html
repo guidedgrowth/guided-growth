@@ -477,8 +477,8 @@
       <label class="field" style="max-width:460px;margin-top:16px">
         <span class="lab">Geaccepteerd eindverschil</span>
         <div class="slider-row">
-          <input type="range" id="planAcceptRange" min="0" max="4" step="0.1" value="1">
-          <div class="numwrap"><input type="number" id="planAcceptVal" min="0" max="10" step="0.1" value="1"><span class="unit">cm</span></div>
+          <input type="range" id="planAcceptRange" min="0" max="4" step="0.1" value="0">
+          <div class="numwrap"><input type="number" id="planAcceptVal" min="0" max="10" step="0.1" value="0"><span class="unit">cm</span></div>
         </div>
       </label>
       <div class="note">Volledige gelijkheid is niet altijd haalbaar of nodig. Tot ± 1,5 cm verschil is meestal asymptomatisch.</div>
@@ -842,8 +842,11 @@ const physisCheckboxes = document.getElementsByName("physisCb");
 const lengthenBoneRadios = document.getElementsByName("lengthenBone");
 const epiBoneRadios = document.getElementsByName("epiBone");
 // Welke fyses zijn aangevinkt om te remmen (epi-only)? Lijst van sleutels.
+// Geen tibia → tibia-fyses kunnen nooit geremd worden, dus filter ze er altijd uit.
 function currentInhibitPhyses(){
-  return [...physisCheckboxes].filter(x=>x.checked).map(x=>x.value);
+  const noTib = !!(LAST_CTX && LAST_CTX.noTibia);
+  return [...physisCheckboxes].filter(x=>x.checked).map(x=>x.value)
+          .filter(p=> !(noTib && PHYSIS_BONE[p]==="tibia"));
 }
 // Horen alle aangevinkte fyses bij hetzelfde bot? (bepaalt of de residu-vraag zin heeft)
 function inhibitBonesSet(){
@@ -865,6 +868,22 @@ function refreshPlan(){
 
   // Fyse-keuze alleen bij epi-only
   $("physisWrap").classList.toggle("show", isEpi);
+  // Geen tibia: verberg de tibia-fyses in de aanvinklijst; alleen distale femur blijft over.
+  const noTib = !!(LAST_CTX && LAST_CTX.noTibia);
+  [...physisCheckboxes].forEach(cb=>{
+    const isTibCb = (PHYSIS_BONE[cb.value]==="tibia");
+    const lab = cb.closest("label");
+    if(isTibCb){
+      if(lab) lab.style.display = noTib ? "none" : "";
+      if(noTib) cb.checked = false;
+    }
+  });
+  if(noTib){
+    const df = [...physisCheckboxes].find(c=>c.value==="distalFemur");
+    if(df) df.checked = true;   // enige beschikbare fyse
+  }
+  const pn = $("physisNote");
+  if(pn) pn.style.display = noTib ? "none" : "";
   // Verleng-bot bij verlengen én combinatie
   $("lengthenBoneWrap").classList.toggle("show", isLen || isComb);
   // Hoeveelheid verlengen: alleen bij combinatie (bij lengthen-only wordt alles verlengd)
@@ -1322,10 +1341,17 @@ function run(){
   if(useMonths!==null && (useMonths<0 || useMonths>MATURITY_MONTHS))
     errs.push("Leeftijd valt buiten het bereik van de tabel (0–17 jaar).");
 
-  const femR=val("femR"), femL=val("femL"), tibR=val("tibR"), tibL=val("tibL");
-  // prognose vereist het hele been: femur én tibia
+  const femR=val("femR"), femL=val("femL");
+  let tibR=val("tibR"), tibL=val("tibL");
+  // Geen tibia (bv. status na knie-exarticulatie/amputatie): tibiavelden leeg of beide 0.
+  // Dan rekenen we op het femur alleen. Eén tibiawaarde ingevuld en de ander niet = invoerfout.
+  const tibEmpty = (tibR===null && tibL===null);
+  const tibBothZero = (tibR===0 && tibL===0);
+  const noTibia = tibEmpty || tibBothZero;
+  if(noTibia){ tibR=null; tibL=null; }     // normaliseer naar 'afwezig'
+  // prognose vereist minstens het femur
   if(femR===null||femL===null) errs.push("Vul beide femurlengtes in.");
-  if(tibR===null||tibL===null) errs.push("Vul beide tibialengtes in.");
+  if(!noTibia && (tibR===null||tibL===null)) errs.push("Vul beide tibialengtes in (of laat beide leeg bij een ontbrekende tibia).");
 
   // verworven invoer
   let priorMode=null, prevMonths=null, prevAgeType=null, damagedPhysis=null, restMode=null, damagedSide=null;
@@ -1457,6 +1483,11 @@ function run(){
     rTotal = {...rTotal, Sm:SmTot, Lm:LmTot, expectedDiffNoSurgery: LmTot - SmTot,
               _recomputed:true};
   }
+  // Geen tibia: het "hele been" is in feite alleen het femur. Gebruik het femur-resultaat
+  // als totaal, zodat prognose en behandelplan op het femur alleen rekenen.
+  if(noTibia && rFemur){
+    rTotal = {...rFemur, _femurOnly:true};
+  }
 
   // bandbreedte (alleen verworven + schatting, onzeker-modus)
   function rangeForEstimate(segObj){
@@ -1524,7 +1555,7 @@ function run(){
     }
   }
 
-  LAST_CTX = {sex,unit,ctype,useMonths,skel,cal, shaftIntact,
+  LAST_CTX = {sex,unit,ctype,useMonths,skel,cal, shaftIntact, noTibia,
               rFemur, rTibia, rTotal,
               rangeForEstimate, uncertaintyRange, priorMode, damagedLabel, restLabel, restMode,
               computeHighlight, computeSecondary};
@@ -1535,10 +1566,12 @@ function run(){
   // de prognose zien. renderOutput scrollt al naar de bovenkant van de uitkomst.
   $("planStep").style.display = "block";
   $("planOutput").innerHTML = "";
+  // werk de plan-opties bij voor deze prognose (o.a. tibia-fyses verbergen bij geen tibia)
+  refreshPlan();
 }
 
 // module-niveau context van de laatste prognose-berekening
-let LAST_CTX = null;
+var LAST_CTX = null;
 
 /* ===================== STAP 2: BEHANDELPLAN ===================== */
 function planRun(scrollToPlan){
@@ -1761,7 +1794,7 @@ function planRun(scrollToPlan){
 /* ===================== OUTPUT RENDER ===================== */
 function renderOutput(ctx){
   const {sex,unit,ctype,useMonths,skel,rFemur,rTibia,rTotal,
-         priorMode,damagedLabel,restLabel,uncertaintyRange,shaftIntact}=ctx;
+         priorMode,damagedLabel,restLabel,uncertaintyRange,shaftIntact,noTibia}=ctx;
   const sexNL = sex==="girl"?"meisje":"jongen";
   const ageLabel = monthsToLabel(useMonths);
   const ageSource = skel!==null ? "skeletleeftijd" : "kalenderleeftijd";
@@ -1811,14 +1844,22 @@ function renderOutput(ctx){
       <th style="text-align:right">Verschil eind</th></tr></thead><tbody>
       ${progRow("Femur", rFemur)}
       ${progRow("Tibia", rTibia)}
-      ${rTotal?`<tr style="background:var(--accent-soft)">${progRow("Totale been", rTotal).replace('<tr>','').replace('</tr>','')}</tr>`:''}
+      ${(rTotal && !noTibia)?`<tr style="background:var(--accent-soft)">${progRow("Totale been", rTotal).replace('<tr>','').replace('</tr>','')}</tr>`:''}
     </tbody></table>`;
+
+  if(noTibia){
+    h += `<div class="range-box" style="margin-top:12px;background:#fff6e5;border-color:#e6b800">
+      <strong>Let op — er is geen tibia ingevoerd.</strong> De berekening is gedaan met <strong>alleen het femur</strong>
+      (bijv. status na knie-exarticulatie of amputatie). Prognose en behandelplan gaan uit van de femurgroei;
+      de tibia en de knie-fyses (proximale tibia) blijven buiten beschouwing. Bij epifysiodese is daarom
+      alleen de <strong>distale femur</strong> beschikbaar.</div>`;
+  }
 
   // huidige verschillen + inhibitie
   h += `<table class="data" style="margin-top:10px"><tbody>`;
   if(rTotal){
     const dNow = rTotal.longNow - rTotal.shortNow;
-    h += `<tr><td>Huidig verschil (totale been)</td><td class="num">${(dNow/10).toFixed(1)} cm</td></tr>`;
+    h += `<tr><td>Huidig verschil (${noTibia?"femur":"totale been"})</td><td class="num">${(dNow/10).toFixed(1)} cm</td></tr>`;
   }
   if(rTotal && rTotal.I!==null)
     h += `<tr><td>${priorMode==="yes"?"Gemeten":"Effectieve"} groeiremming aangedaan been</td><td class="num">${Math.round(rTotal.I*100)}%</td></tr>`;
